@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kerbcut — Rebuilt page</title>
+  <link rel="stylesheet" href="rebuilt.css">
+</head>
+<body>
+  <header class="kc-bar">
+    <span class="kc-brand">Kerbcut</span>
+    <span id="model-info" class="kc-meta"></span>
+    <span id="progress" class="kc-meta" aria-hidden="true"></span>
+    <span id="source-info" class="kc-meta kc-source"></span>
+  </header>
+
+  <p id="status" class="kc-status" role="status" aria-live="polite" aria-atomic="true"></p>
+
+  <div id="setup" class="kc-setup" hidden>
+    <p>Kerbcut needs a Fireworks API key before it can rebuild pages. The key is stored locally in this browser and is only ever sent to <code>api.fireworks.ai</code>.</p>
+    <button id="open-options" type="button">Open Kerbcut options</button>
+  </div>
+
+  <div id="rebuilt" class="kc-rebuilt" tabindex="-1"></div>
+
+  <script src="lib.js"></script>
+  <script src="rebuild.js"></script>
+</body>
+</html>

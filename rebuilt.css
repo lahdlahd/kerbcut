@@ -1,0 +1,119 @@
+/* Kerbcut — rebuilt page styles. High contrast, large readable text, no visual clutter. */
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --fg: #111111;
+  --muted: #4a4a4a;
+  --bar-bg: #f0f0f0;
+  --border: #c8c8c8;
+  --link: #0b4f9c;
+  --error: #a40000;
+  --focus: #1a5fb4;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121212;
+    --fg: #f2f2f2;
+    --muted: #c2c2c2;
+    --bar-bg: #1e1e1e;
+    --border: #4a4a4a;
+    --link: #8ab4f8;
+    --error: #ff8a8a;
+    --focus: #8ab4f8;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 1.125rem;
+  line-height: 1.6;
+}
+
+.kc-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+  align-items: baseline;
+  padding: 0.5rem 1.25rem;
+  background: var(--bar-bg);
+  border-bottom: 1px solid var(--border);
+  font-size: 0.95rem;
+}
+.kc-brand { font-weight: 700; }
+.kc-meta { color: var(--muted); overflow-wrap: anywhere; }
+
+.kc-status {
+  margin: 0;
+  padding: 0.75rem 1.25rem;
+  font-weight: 600;
+  border-bottom: 1px solid var(--border);
+}
+.kc-status:empty { display: none; }
+.kc-status.kc-error { color: var(--error); }
+
+.kc-setup {
+  margin: 1rem 1.25rem;
+  padding: 1rem;
+  border: 2px solid var(--border);
+  border-radius: 6px;
+  max-width: 40rem;
+}
+.kc-setup button {
+  font: inherit;
+  padding: 0.5rem 1rem;
+  border: 2px solid var(--fg);
+  border-radius: 4px;
+  background: var(--bar-bg);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.kc-rebuilt {
+  max-width: 46rem;
+  margin: 0 auto;
+  padding: 1rem 1.25rem 4rem;
+}
+.kc-rebuilt:focus { outline: none; }
+.kc-rebuilt:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+.kc-rebuilt a { color: var(--link); text-decoration: underline; }
+.kc-rebuilt a:focus-visible,
+.kc-rebuilt a:hover { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+.kc-rebuilt img {
+  max-width: 100%;
+  height: auto;
+}
+
+.kc-rebuilt h1, .kc-rebuilt h2, .kc-rebuilt h3,
+.kc-rebuilt h4, .kc-rebuilt h5, .kc-rebuilt h6 {
+  line-height: 1.25;
+  margin-top: 1.6em;
+}
+.kc-rebuilt h1 { font-size: 2rem; margin-top: 0.5em; }
+
+.kc-rebuilt pre {
+  overflow-x: auto;
+  padding: 0.75rem;
+  background: var(--bar-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.kc-rebuilt table { border-collapse: collapse; }
+.kc-rebuilt th, .kc-rebuilt td {
+  border: 1px solid var(--border);
+  padding: 0.35rem 0.6rem;
+  text-align: left;
+}
+
+.kc-rebuilt blockquote {
+  margin-left: 0;
+  padding-left: 1rem;
+  border-left: 4px solid var(--border);
+}

@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "Kerbcut",
+  "version": "0.1.0",
+  "description": "Rebuilds any web page as clean semantic HTML for screen reader users, powered by Fireworks AI.",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["https://api.fireworks.ai/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Rebuild this page for screen readers (Alt+Shift+K)"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "commands": {
+    "rebuild-page": {
+      "suggested_key": {
+        "default": "Alt+Shift+K"
+      },
+      "description": "Capture this page and open a rebuilt, screen-reader-friendly version"
+    }
+  }
+}
