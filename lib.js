@@ -19,8 +19,11 @@ const KC_SYSTEM_PROMPT = [
   '1. Output exactly one fragment wrapped in <main>...</main>. No markdown, no code fences, no commentary.',
   '2. Start with exactly one <h1>: the page title or the page\'s own main heading. Never more than one h1.',
   '3. Use a logical heading order below it: h2 for major sections, h3 for subsections. Never skip heading levels.',
-  '4. Keep the page\'s main content in its original reading order. Remove clutter: navigation menus, ads,',
+  '4. Keep the page\'s main content in its original reading order. Navigation menus and footer link lists have',
+  '   already been removed from the capture; rebuild only the main content. Remove other clutter: ads,',
   '   cookie banners, promotional blocks, share/subscribe widgets, related-story rails, and repeated boilerplate.',
+  '4b. Accessibility links (such as "Skip to main content" or accessibility help, marked data-kc-a11y="true")',
+  '   must always stay in the main content near the top of <main>. Never drop them.',
   '5. Give every link descriptive text. Replace "click here", "read more", "learn more", bare URLs, or empty',
   '   link text with a short phrase from the surrounding context. Never invent a link that was not captured.',
   '6. Keep each link\'s data-kc-id attribute exactly as given — it maps the rebuilt link back to the original href.',
@@ -68,6 +71,7 @@ function kcIsSafeUrl(url) {
 function kcExtractHtml(raw) {
   if (typeof raw !== 'string') return '';
   let s = raw.trim();
+  if (/^`{1,3}[a-zA-Z]*$/.test(s)) return ''; // opening fence still arriving
   const fence = s.match(/^```[a-zA-Z]*\s*([\s\S]*?)\s*```$/);
   if (fence) {
     s = fence[1].trim();
@@ -90,8 +94,11 @@ function kcExtractHtml(raw) {
  *
  * Needs a global `document` (real page or jsdom). Returns a DocumentFragment.
  */
+// Note: <main> is deliberately not in this list. The rebuilt page's own
+// container is the single <main>, so a <main> emitted by the model is
+// unwrapped (its children are kept) to avoid nested main landmarks.
 const KC_ALLOWED_TAGS = new Set([
-  'main', 'section', 'article', 'header', 'footer', 'nav', 'aside',
+  'section', 'article', 'header', 'footer', 'nav', 'aside',
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'ul', 'ol', 'li', 'blockquote',
   'figure', 'figcaption', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th',
   'caption', 'dl', 'dt', 'dd', 'address', 'pre', 'code', 'hr', 'br',

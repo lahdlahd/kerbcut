@@ -8,11 +8,15 @@ Built starting December 17, 2026 for the Fireworks Ultra-fast Buildathon, with A
 
 ## What it does
 
-1. **Capture** — Alt+Shift+K (or the toolbar button) captures the active page in reading order: headings, paragraphs, lists, links, images (with `src`/`alt`). Scripts, styles, and hidden elements (`display:none`, `visibility:hidden`, `[hidden]`, `aria-hidden="true"`) are stripped. Every link on the real page is tagged with a `data-kc-id` attribute so rebuilt links can be mapped back to the original `href`.
-2. **Rebuild** — the capture is sent to Fireworks' OpenAI-compatible chat completions API at `https://api.fireworks.ai/inference/v1` using the default model `auto` (Nexus Auto), with streaming enabled. The prompt asks for clean semantic HTML: one `h1`, a logical heading order, descriptive link text, alt text for images, clutter removed, and every `data-kc-id` preserved.
-3. **Show** — the rebuilt page opens in a new tab from the extension's own page. A live region announces **"Rebuilt page ready"**. Next to the model that served it (read from the response's `model` field), the page shows the time to first token and the total time.
-4. **Links** — clicking a rebuilt link opens the original link's `href` in a new tab. At the bottom of the rebuilt page, any links from the original capture that did not survive into the rebuilt page are listed with their original text and href.
-5. **Errors** — if Fireworks returns HTTP 403 for the configured model (for example, a model ID your Nexus plan does not include), the page tells you to set the Model ID in Kerbcut options to `auto`.
+1. **Capture** — Alt+Shift+K (or the toolbar button) opens the rebuilt tab immediately, where a live region announces **"Rebuilding page, please wait"**, then captures the active page in reading order: headings, paragraphs, lists, links, images (with `src`/`alt`). Scripts, styles, and hidden elements (`display:none`, `visibility:hidden`, `[hidden]`, `aria-hidden="true"`) are stripped. Every link on the real page is tagged with a `data-kc-id` attribute so rebuilt links can be mapped back to the original `href`.
+2. **Trim** — the capture is cut down before it is sent: navigation/footer link lists are dropped from the HTML (they stay in the link map), tracking parameters are stripped from long hrefs and URLs/alt text are capped, and the payload is capped at 48,000 characters. The rebuilt page header shows the size sent and the size before trimming, in characters and rough tokens (characters ÷ 4).
+3. **Rebuild** — the trimmed capture is sent to Fireworks' OpenAI-compatible chat completions API at `https://api.fireworks.ai/inference/v1` using the default model `auto` (Nexus Auto), with streaming enabled. The prompt asks for clean semantic HTML: one `h1`, a logical heading order, descriptive link text, alt text for images, clutter removed, accessibility links kept, and every `data-kc-id` preserved.
+4. **Show** — the rebuilt page opens in a new tab from the extension's own page. It renders progressively as the stream arrives (the first heading and first story become readable while the rest loads), then the live region announces **"Rebuilt page ready"**. Next to the model that served it (read from the response's `model` field), the page shows the time to first token and the total time.
+5. **Links** — clicking a rebuilt link opens the original link's `href` in a new tab. At the bottom of the rebuilt page:
+   - **Site menu** — a collapsed heading listing the menu/footer links that were removed from the main rebuilt page.
+   - **Links missing from the rebuilt page** — a collapsed heading listing main-content links from the original capture that did not survive into the rebuilt page, with their original text and href.
+   - **Accessibility links** (skip links, accessibility help, etc.) are never dropped: they are marked in the capture and, if the model leaves one out, added back at the top of the rebuilt main content.
+6. **Errors** — if Fireworks returns HTTP 403 for the configured model (for example, a model ID your Nexus plan does not include), the page tells you to set the Model ID in Kerbcut options to `auto`.
 
 ## Load it unpacked
 
@@ -66,5 +70,6 @@ No build step — plain JavaScript, load the folder unpacked. A Node + jsdom har
 
 - Form controls and buttons are not captured or rebuilt (by design).
 - Content inside iframes and shadow DOM is not captured.
-- Capture is capped at 150,000 characters; longer pages are truncated with a note.
+- The trimmed capture payload is capped at 48,000 characters; longer pages are truncated with a note.
+- Menu detection is heuristic (nav/footer elements, navigation roles, and link-dense lists of 5+ links); a menu built from plain divs without those cues is treated as content, and a link-dense content list is treated as a menu.
 - The model's output is not verified against the original page (no automated check that heading order or link count matches).

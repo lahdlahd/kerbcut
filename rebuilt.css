@@ -124,7 +124,30 @@ body {
   padding: 1rem 1.25rem 0;
   border-top: 3px solid var(--border);
 }
-.kc-missing h2 { font-size: 1.35rem; margin: 0.5rem 0; }
+.kc-missing details {
+  border-bottom: 1px solid var(--border);
+  padding: 0.5rem 0;
+}
+.kc-missing summary {
+  cursor: pointer;
+  padding: 0.35rem 0;
+}
+.kc-missing summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.kc-missing summary h2 {
+  display: inline;
+  font-size: 1.25rem;
+  margin: 0;
+}
+.kc-missing p { margin: 0.4rem 0; color: var(--muted); }
 .kc-missing a { color: var(--link); text-decoration: underline; }
 .kc-missing a:focus-visible,
 .kc-missing a:hover { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+.kc-a11y {
+  margin-bottom: 1rem;
+  padding: 0.4rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.kc-a11y ul { margin: 0; padding-left: 1.1rem; }
+.kc-a11y a { color: var(--link); text-decoration: underline; }

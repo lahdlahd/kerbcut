@@ -1,9 +1,10 @@
 /*
  * Kerbcut — background service worker (Manifest V3).
  *
- * Alt+Shift+K (or the toolbar button) captures the active tab, stores the
- * capture as a session job, and opens the rebuild page, which does the
- * Fireworks API call and streams the rebuilt HTML.
+ * Alt+Shift+K (or the toolbar button) immediately stores a pending job and
+ * opens the rebuild tab, whose live region announces "Rebuilding page, please
+ * wait". The capture then runs in the active tab and is written back to the
+ * same session job; the rebuild page picks it up via storage.session.onChanged.
  */
 'use strict';
 
@@ -21,8 +22,29 @@ async function handleRebuildCommand(tab) {
   if (!activeTab || typeof activeTab.id !== 'number') return;
 
   const jobId = crypto.randomUUID();
-  const job = { id: jobId, createdAt: Date.now(), sourceUrl: activeTab.url || '', sourceTitle: activeTab.title || '' };
+  const key = JOB_KEY_PREFIX + jobId;
+  const baseJob = {
+    id: jobId,
+    createdAt: Date.now(),
+    pending: true,
+    sourceUrl: activeTab.url || '',
+    sourceTitle: activeTab.title || ''
+  };
 
+  try {
+    await pruneOldJobs(jobId);
+    await chrome.storage.session.set({ [key]: baseJob });
+  } catch (err) {
+    console.error('Kerbcut: could not store the capture job:', err);
+    return;
+  }
+
+  // Open the rebuild tab first so it announces the wait state right away.
+  await chrome.tabs.create({
+    url: chrome.runtime.getURL('rebuild.html') + '?job=' + encodeURIComponent(jobId)
+  });
+
+  const job = Object.assign({}, baseJob, { pending: false });
   try {
     const results = await chrome.scripting.executeScript({
       target: { tabId: activeTab.id },
@@ -40,16 +62,10 @@ async function handleRebuildCommand(tab) {
   }
 
   try {
-    await pruneOldJobs(jobId);
-    await chrome.storage.session.set({ [JOB_KEY_PREFIX + jobId]: job });
+    await chrome.storage.session.set({ [key]: job });
   } catch (err) {
     console.error('Kerbcut: could not store the capture:', err);
-    return;
   }
-
-  await chrome.tabs.create({
-    url: chrome.runtime.getURL('rebuild.html') + '?job=' + encodeURIComponent(jobId)
-  });
 }
 
 async function pruneOldJobs(keepId) {

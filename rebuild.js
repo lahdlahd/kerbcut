@@ -1,14 +1,17 @@
 /*
  * Kerbcut — rebuild page.
  *
- * Loads the capture stored by the background worker, streams a rebuilt
- * semantic-HTML version from Fireworks (OpenAI-compatible chat completions),
- * sanitizes it, renders it, announces readiness in a live region, and maps
- * clicks on rebuilt links back to the original hrefs via data-kc-id.
+ * The background worker stores a pending job and opens this page right away
+ * (so the live region announces "Rebuilding page, please wait"). Once the
+ * capture is stored, this page streams a rebuilt semantic-HTML version from
+ * Fireworks (OpenAI-compatible chat completions), renders completed blocks
+ * progressively as they arrive, shows the model and timings, maps clicks on
+ * rebuilt links back to the original hrefs via data-kc-id, and reports
+ * accessibility links kept, dropped menu links, and any missing content links.
  */
 'use strict';
 
-let statusEl, progressEl, rebuiltEl, modelInfoEl, sourceInfoEl, setupEl, missingEl;
+let statusEl, progressEl, rebuiltEl, modelInfoEl, sourceInfoEl, setupEl, missingEl, captureInfoEl;
 let linkMap = new Map();
 
 document.addEventListener('DOMContentLoaded', function () {
@@ -19,6 +22,8 @@ document.addEventListener('DOMContentLoaded', function () {
   sourceInfoEl = document.getElementById('source-info');
   setupEl = document.getElementById('setup');
   missingEl = document.getElementById('missing-links');
+  captureInfoEl = document.getElementById('capture-info');
+  statusEl.textContent = 'Rebuilding page, please wait';
   document.getElementById('open-options').addEventListener('click', function () {
     chrome.runtime.openOptionsPage();
   });
@@ -33,11 +38,43 @@ async function init() {
 
   const key = 'job:' + jobId;
   const stored = await chrome.storage.session.get(key);
-  const job = stored[key];
+  let job = stored[key];
   if (!job) {
     return fail('The captured page is no longer available. Go back to the original page and press Alt+Shift+K again.');
   }
+  if (job.pending) {
+    job = await waitForJob(key);
+    if (!job) {
+      return fail('The captured page is no longer available. Go back to the original page and press Alt+Shift+K again.');
+    }
+  }
+  await startJob(job);
+}
 
+function waitForJob(key) {
+  return new Promise(function (resolve) {
+    let settled = false;
+    function finish(job) {
+      if (settled) return;
+      settled = true;
+      chrome.storage.session.onChanged.removeListener(onChanged);
+      resolve(job);
+    }
+    function onChanged(changes, area) {
+      if (area !== 'session') return;
+      const change = changes[key];
+      if (change && change.newValue && !change.newValue.pending) finish(change.newValue);
+    }
+    chrome.storage.session.onChanged.addListener(onChanged);
+    // In case the capture finished between the first read and adding the listener.
+    chrome.storage.session.get(key).then(function (again) {
+      const latest = again[key];
+      if (latest && !latest.pending) finish(latest);
+    }).catch(function () { /* ignore */ });
+  });
+}
+
+async function startJob(job) {
   if (job.sourceUrl) {
     sourceInfoEl.textContent = 'Source: ' + (job.sourceTitle || job.sourceUrl);
   }
@@ -47,6 +84,7 @@ async function init() {
       sourceInfoEl.textContent = 'Source: ' + (job.capture.title || job.capture.url);
     }
     linkMap = kcBuildLinkMap(job.capture.links);
+    showCaptureStats(job.capture.stats);
   }
   if (job.error) return fail(job.error);
 
@@ -66,23 +104,52 @@ async function init() {
   }
 }
 
+function showCaptureStats(stats) {
+  if (!stats) return;
+  const before = stats.charsBefore.toLocaleString() + ' chars (~' + stats.tokensBefore.toLocaleString() + ' tokens)';
+  const after = stats.charsAfter.toLocaleString() + ' chars (~' + stats.tokensAfter.toLocaleString() + ' tokens)';
+  captureInfoEl.textContent = 'Capture: ' + after + ' sent, down from ' + before;
+  console.log('[Kerbcut] capture size before: ' + before + '; after: ' + after +
+    '; menu links dropped from payload: ' + (stats.menuLinks || 0));
+}
+
 function fail(message) {
   statusEl.textContent = message;
   statusEl.classList.add('kc-error');
 }
 
 async function rebuild(job, apiKey, model) {
-  statusEl.textContent = 'Rebuilding page…';
+  statusEl.textContent = 'Rebuilding page, please wait';
 
   const startedAt = performance.now();
   let firstTokenMs = null;
   let servedModel = '';
+  let text = '';
+  let received = 0;
+  let lastProgressUpdate = 0;
+  let lastRenderAt = 0;
+  let committedBlocks = 0;
 
   function showModelInfo(totalMs) {
-    let text = 'Model: ' + (servedModel || '(pending)');
-    if (firstTokenMs !== null) text += ' · First token ' + formatSeconds(firstTokenMs);
-    if (totalMs !== null && totalMs !== undefined) text += ' · Total ' + formatSeconds(totalMs);
-    modelInfoEl.textContent = text;
+    let info = 'Model: ' + (servedModel || '(pending)');
+    if (firstTokenMs !== null) info += ' · First token ' + formatSeconds(firstTokenMs);
+    if (totalMs !== null && totalMs !== undefined) info += ' · Total ' + formatSeconds(totalMs);
+    modelInfoEl.textContent = info;
+  }
+
+  // Render the completed top-level blocks of whatever HTML has streamed so
+  // far. The last top-level block may still be growing, so it is held back
+  // until the stream finishes.
+  function renderProgressively(finished) {
+    const html = kcExtractHtml(text);
+    if (!html) return;
+    const frag = kcSanitizeHtml(html, linkMap);
+    const blocks = Array.prototype.slice.call(frag.childNodes);
+    const readyCount = finished ? blocks.length : Math.max(0, blocks.length - 1);
+    for (let i = committedBlocks; i < readyCount; i++) {
+      rebuiltEl.appendChild(blocks[i]);
+      committedBlocks++;
+    }
   }
 
   const response = await fetch(KC_API_URL, {
@@ -120,10 +187,6 @@ async function rebuild(job, apiKey, model) {
       (detail ? ': ' + detail : '') + '. Check your API key in the Kerbcut options page.');
   }
 
-  let text = '';
-  let received = 0;
-  let lastProgressUpdate = 0;
-
   const parser = kcCreateSseParser({
     onModel: function (m) {
       if (servedModel) return;
@@ -141,6 +204,12 @@ async function rebuild(job, apiKey, model) {
       if (now - lastProgressUpdate > 300) {
         lastProgressUpdate = now;
         progressEl.textContent = received.toLocaleString() + ' characters received';
+      }
+      if (now - lastRenderAt > 120) {
+        lastRenderAt = now;
+        try {
+          renderProgressively(false);
+        } catch (e) { /* ignore a bad partial parse; the final render will handle it */ }
       }
     },
     onError: function (err) { throw err; }
@@ -173,16 +242,23 @@ async function rebuild(job, apiKey, model) {
     throw new Error('The model returned an empty response. Try again.');
   }
 
-  const rawHtml = kcExtractHtml(text);
-  const frag = kcSanitizeHtml(rawHtml, linkMap);
-  rebuiltEl.replaceChildren(frag);
+  try {
+    renderProgressively(true);
+  } catch (e) { /* fall through to the full render below */ }
+  if (!rebuiltEl.hasChildNodes()) {
+    const frag = kcSanitizeHtml(kcExtractHtml(text), linkMap);
+    rebuiltEl.replaceChildren(frag);
+  }
 
-  const missing = reportMissingLinks(job.capture.links || []);
-  statusEl.textContent = missing.length
-    ? 'Rebuilt page ready. ' + missing.length + (missing.length === 1 ? ' link from' : ' links from') +
-      ' the original page ' + (missing.length === 1 ? 'is' : 'are') +
-      ' missing; the list is at the bottom of the page.'
-    : 'Rebuilt page ready.';
+  const report = buildLinkReports(job.capture.links || []);
+  let status = 'Rebuilt page ready.';
+  if (report.contentMissing.length) {
+    status += ' ' + report.contentMissing.length +
+      (report.contentMissing.length === 1 ? ' link from' : ' links from') + ' the original page ' +
+      (report.contentMissing.length === 1 ? 'is' : 'are') +
+      ' missing; the list is at the bottom of the page.';
+  }
+  statusEl.textContent = status;
   // Move focus to the rebuilt content so screen reader users start reading there.
   rebuiltEl.focus({ preventScroll: false });
 }
@@ -191,49 +267,99 @@ function formatSeconds(ms) {
   return (ms / 1000).toFixed(2) + ' s';
 }
 
+function makeLink(l) {
+  const anchor = document.createElement('a');
+  anchor.setAttribute('href', l.href);
+  anchor.setAttribute('target', '_blank');
+  anchor.setAttribute('rel', 'noopener noreferrer');
+  if (l.id) anchor.setAttribute('data-kc-id', l.id);
+  anchor.textContent = (l.text && l.text.trim()) ? l.text.trim() : l.href;
+  return anchor;
+}
+
+function makeLinkList(list) {
+  const ul = document.createElement('ul');
+  list.forEach(function (l) {
+    const li = document.createElement('li');
+    li.appendChild(makeLink(l));
+    ul.appendChild(li);
+  });
+  return ul;
+}
+
+function makeCollapsedGroup(title, note, list) {
+  const details = document.createElement('details');
+  const summary = document.createElement('summary');
+  const heading = document.createElement('h2');
+  heading.textContent = title;
+  summary.appendChild(heading);
+  details.appendChild(summary);
+  if (note) {
+    const p = document.createElement('p');
+    p.textContent = note;
+    details.appendChild(p);
+  }
+  details.appendChild(makeLinkList(list));
+  return details;
+}
+
 /*
- * Compare the links captured from the original page with the data-kc-id
- * links that survived into the rebuilt page. Any missing ones are listed at
- * the bottom of the rebuilt page with their original text and href.
+ * Compare the links captured from the original page with the rebuilt page.
+ *  - Accessibility links that the model dropped are added back to the top of
+ *    the rebuilt main content (they must always stay in the main page).
+ *  - Menu/footer links (dropped from the payload) are grouped under one
+ *    collapsed "Site menu" heading.
+ *  - Main-content links that did not survive are listed under one collapsed
+ *    "Links missing from the rebuilt page" heading.
  */
-function reportMissingLinks(captureLinks) {
+function buildLinkReports(captureLinks) {
   missingEl.replaceChildren();
+
   const present = new Set();
   rebuiltEl.querySelectorAll('[data-kc-id]').forEach(function (el) {
     present.add(el.getAttribute('data-kc-id'));
   });
-  const missing = captureLinks.filter(function (l) {
-    return l && l.id && !present.has(l.id);
+
+  const menuLinks = [];
+  const a11yMissing = [];
+  const contentMissing = [];
+  captureLinks.forEach(function (l) {
+    if (!l || !l.id) return;
+    const kind = l.kind || 'content';
+    if (kind === 'menu') {
+      menuLinks.push(l);
+      return;
+    }
+    if (present.has(l.id)) return;
+    if (kind === 'a11y') a11yMissing.push(l);
+    else contentMissing.push(l);
   });
 
-  if (!missing.length) {
-    missingEl.hidden = true;
-    return missing;
+  if (a11yMissing.length) {
+    const nav = document.createElement('nav');
+    nav.className = 'kc-a11y';
+    nav.setAttribute('aria-label', 'Accessibility links');
+    nav.appendChild(makeLinkList(a11yMissing));
+    rebuiltEl.insertBefore(nav, rebuiltEl.firstChild);
   }
 
-  const heading = document.createElement('h2');
-  heading.textContent = 'Links missing from the rebuilt page (' + missing.length + ')';
+  if (menuLinks.length) {
+    missingEl.appendChild(makeCollapsedGroup(
+      'Site menu (' + menuLinks.length + ')',
+      'Links from the original page\'s menus and footer, removed from the main rebuilt page.',
+      menuLinks
+    ));
+  }
+  if (contentMissing.length) {
+    missingEl.appendChild(makeCollapsedGroup(
+      'Links missing from the rebuilt page (' + contentMissing.length + ')',
+      'These links were in the original page\'s main content but are not in the rebuilt version. Activating one opens the original link.',
+      contentMissing
+    ));
+  }
 
-  const note = document.createElement('p');
-  note.textContent = 'These links were on the original page but are not in the rebuilt version. Activating one opens the original link.';
-
-  const list = document.createElement('ul');
-  missing.forEach(function (l) {
-    const item = document.createElement('li');
-    const anchor = document.createElement('a');
-    anchor.setAttribute('href', l.href);
-    anchor.setAttribute('target', '_blank');
-    anchor.setAttribute('rel', 'noopener noreferrer');
-    anchor.textContent = (l.text && l.text.trim()) ? l.text.trim() : l.href;
-    item.appendChild(anchor);
-    list.appendChild(item);
-  });
-
-  missingEl.appendChild(heading);
-  missingEl.appendChild(note);
-  missingEl.appendChild(list);
-  missingEl.hidden = false;
-  return missing;
+  missingEl.hidden = menuLinks.length === 0 && contentMissing.length === 0;
+  return { menuLinks: menuLinks, contentMissing: contentMissing, a11yRestored: a11yMissing.length };
 }
 
 function handleRebuiltClick(event) {
