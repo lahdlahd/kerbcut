@@ -117,3 +117,14 @@ body {
   padding-left: 1rem;
   border-left: 4px solid var(--border);
 }
+
+.kc-missing {
+  max-width: 46rem;
+  margin: 0 auto 4rem;
+  padding: 1rem 1.25rem 0;
+  border-top: 3px solid var(--border);
+}
+.kc-missing h2 { font-size: 1.35rem; margin: 0.5rem 0; }
+.kc-missing a { color: var(--link); text-decoration: underline; }
+.kc-missing a:focus-visible,
+.kc-missing a:hover { outline: 3px solid var(--focus); outline-offset: 2px; }

@@ -9,9 +9,10 @@ Built starting December 17, 2026 for the Fireworks Ultra-fast Buildathon, with A
 ## What it does
 
 1. **Capture** — Alt+Shift+K (or the toolbar button) captures the active page in reading order: headings, paragraphs, lists, links, images (with `src`/`alt`). Scripts, styles, and hidden elements (`display:none`, `visibility:hidden`, `[hidden]`, `aria-hidden="true"`) are stripped. Every link on the real page is tagged with a `data-kc-id` attribute so rebuilt links can be mapped back to the original `href`.
-2. **Rebuild** — the capture is sent to Fireworks' OpenAI-compatible chat completions API at `https://api.fireworks.ai/inference/v1` using the Ultra-fast model `accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast`, with streaming enabled. The prompt asks for clean semantic HTML: one `h1`, a logical heading order, descriptive link text, alt text for images, clutter removed, and every `data-kc-id` preserved.
-3. **Show** — the rebuilt page opens in a new tab from the extension's own page. A live region announces **"Rebuilt page ready"**, and the page shows which model served it (read from the response's `model` field).
-4. **Links** — clicking a rebuilt link opens the original link's `href` in a new tab.
+2. **Rebuild** — the capture is sent to Fireworks' OpenAI-compatible chat completions API at `https://api.fireworks.ai/inference/v1` using the default model `auto` (Nexus Auto), with streaming enabled. The prompt asks for clean semantic HTML: one `h1`, a logical heading order, descriptive link text, alt text for images, clutter removed, and every `data-kc-id` preserved.
+3. **Show** — the rebuilt page opens in a new tab from the extension's own page. A live region announces **"Rebuilt page ready"**. Next to the model that served it (read from the response's `model` field), the page shows the time to first token and the total time.
+4. **Links** — clicking a rebuilt link opens the original link's `href` in a new tab. At the bottom of the rebuilt page, any links from the original capture that did not survive into the rebuilt page are listed with their original text and href.
+5. **Errors** — if Fireworks returns HTTP 403 for the configured model (for example, a model ID your Nexus plan does not include), the page tells you to set the Model ID in Kerbcut options to `auto`.
 
 ## Load it unpacked
 
@@ -26,7 +27,12 @@ Built starting December 17, 2026 for the Fireworks Ultra-fast Buildathon, with A
 1. Open the extension's options page: click the Kerbcut icon → **Options**, or go to `chrome://extensions` → Kerbcut → **Details** → **Extension options**.
 2. Paste your Fireworks API key and click **Save**.
 
-The key is stored only in this browser's `chrome.storage.local` and is sent only to `api.fireworks.ai`. Nothing with the key is written to the repository. You can optionally override the model ID on the same page; leave it blank for the default Ultra-fast model.
+The key is stored only in this browser's `chrome.storage.local` and is sent only to `api.fireworks.ai`. Nothing with the key is written to the repository. You can optionally override the model ID on the same page; leave it blank for the default `auto` (Nexus Auto), which picks an available model per request. Naming a model ID directly — including an Ultra-fast router ID such as `accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast` — only works if your plan includes that model; on Nexus plans it may return HTTP 403, in which case set the Model ID back to `auto`.
+
+### Models and Ultra-fast
+
+- **Default: `auto`** — Nexus Auto chooses the model for each request; the rebuilt page shows which one served it (for example `glm-5p3`).
+- **Pinning a model** — set a concrete model ID in options. As of December 2026, Fireworks' docs document no routing hint, header, or alias for requesting Ultra-fast models through Nexus Auto: `auto` is the only Nexus Auto model ID, `auto/...` route IDs are rejected, `--routing-preference` has no effect, and the latency-first `auto-instant` mix is retired. The only documented way to use Ultra-fast is to set the `model` field to the Ultra-fast router ID, which requires a plan that allows that model.
 
 ## Use it
 

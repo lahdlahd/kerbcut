@@ -6,7 +6,9 @@
  */
 'use strict';
 
-const KC_DEFAULT_MODEL = 'accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast';
+// Nexus Auto ("auto") is the default: it picks an available model per request.
+// Pinning an Ultra-fast router ID directly may return 403 on Nexus plans.
+const KC_DEFAULT_MODEL = 'auto';
 const KC_API_URL = 'https://api.fireworks.ai/inference/v1/chat/completions';
 
 const KC_SYSTEM_PROMPT = [

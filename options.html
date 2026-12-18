@@ -18,8 +18,8 @@
 
       <div class="field">
         <label for="model">Model ID <span class="optional">(optional)</span></label>
-        <input id="model" name="model" type="text" spellcheck="false" autocapitalize="off" aria-describedby="model-help" placeholder="accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast">
-        <p id="model-help" class="help">Leave blank to use the default Ultra-fast DeepSeek V4.1 Flash model: <code>accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast</code>.</p>
+        <input id="model" name="model" type="text" spellcheck="false" autocapitalize="off" aria-describedby="model-help" placeholder="auto">
+        <p id="model-help" class="help">Leave blank to use the default: <code>auto</code> (Nexus Auto), which picks an available model for each request. Naming a model ID directly (for example an Ultra-fast router ID) may return HTTP 403 if your Nexus plan does not include that model.</p>
       </div>
 
       <div class="actions">
