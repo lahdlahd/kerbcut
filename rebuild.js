@@ -45,32 +45,68 @@ async function init() {
   if (job.pending) {
     job = await waitForJob(key);
     if (!job) {
-      return fail('The captured page is no longer available. Go back to the original page and press Alt+Shift+K again.');
+      return fail('The page capture did not finish. Go back to the original page and press Alt+Shift+K again.');
     }
   }
   await startJob(job);
 }
 
+/*
+ * Wait for the background worker to replace the pending job with the
+ * completed capture. Chrome only exposes one shared chrome.storage.onChanged
+ * listener (callback (changes, areaName)); some engines instead expose a
+ * per-area onChanged, so support both, poll as a fallback in case the change
+ * fired before the listener was attached, and give up after a timeout
+ * (window.KC_WAIT_TIMEOUT_MS, overridable for tests) instead of waiting
+ * forever. Resolves with the job, or null on timeout.
+ */
 function waitForJob(key) {
   return new Promise(function (resolve) {
     let settled = false;
+    let removeListener = null;
+    let pollTimer = null;
+    let timeoutTimer = null;
+
     function finish(job) {
       if (settled) return;
       settled = true;
-      chrome.storage.session.onChanged.removeListener(onChanged);
+      if (removeListener) removeListener();
+      if (pollTimer) clearInterval(pollTimer);
+      if (timeoutTimer) clearTimeout(timeoutTimer);
       resolve(job);
     }
+
     function onChanged(changes, area) {
-      if (area !== 'session') return;
-      const change = changes[key];
+      if (area && area !== 'session') return;
+      const change = changes && changes[key];
       if (change && change.newValue && !change.newValue.pending) finish(change.newValue);
     }
-    chrome.storage.session.onChanged.addListener(onChanged);
-    // In case the capture finished between the first read and adding the listener.
-    chrome.storage.session.get(key).then(function (again) {
-      const latest = again[key];
-      if (latest && !latest.pending) finish(latest);
-    }).catch(function () { /* ignore */ });
+
+    try {
+      if (chrome.storage.onChanged && typeof chrome.storage.onChanged.addListener === 'function') {
+        chrome.storage.onChanged.addListener(onChanged);
+        removeListener = function () {
+          try { chrome.storage.onChanged.removeListener(onChanged); } catch (e) { /* ignore */ }
+        };
+      } else if (chrome.storage.session.onChanged && typeof chrome.storage.session.onChanged.addListener === 'function') {
+        chrome.storage.session.onChanged.addListener(onChanged);
+        removeListener = function () {
+          try { chrome.storage.session.onChanged.removeListener(onChanged); } catch (e) { /* ignore */ }
+        };
+      }
+    } catch (e) { removeListener = null; /* fall back to polling */ }
+
+    pollTimer = setInterval(function () {
+      chrome.storage.session.get(key).then(function (again) {
+        const latest = again && again[key];
+        if (latest && !latest.pending) finish(latest);
+      }).catch(function () { /* keep polling */ });
+    }, 300);
+
+    const timeoutMs = (typeof window !== 'undefined' && window.KC_WAIT_TIMEOUT_MS) || 30000;
+    timeoutTimer = setTimeout(function () {
+      finish(null);
+    }, timeoutMs);
   });
 }
 
