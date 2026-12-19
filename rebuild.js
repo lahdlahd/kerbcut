@@ -124,9 +124,10 @@ async function startJob(job) {
   }
   if (job.error) return fail(job.error);
 
-  const settings = await chrome.storage.local.get(['apiKey', 'model']);
+  const settings = await chrome.storage.local.get(['apiKey', 'model', 'effort']);
   const apiKey = (settings.apiKey || '').trim();
   const model = (settings.model || '').trim() || KC_DEFAULT_MODEL;
+  const effort = (settings.effort || '').trim() || KC_DEFAULT_EFFORT;
   if (!apiKey) {
     statusEl.textContent = 'Kerbcut needs a Fireworks API key before it can rebuild pages.';
     setupEl.hidden = false;
@@ -134,7 +135,7 @@ async function startJob(job) {
   }
 
   try {
-    await rebuild(job, apiKey, model);
+    await rebuild(job, apiKey, model, effort);
   } catch (err) {
     fail('Could not rebuild the page. ' + (err && err.message ? err.message : String(err)));
   }
@@ -154,11 +155,12 @@ function fail(message) {
   statusEl.classList.add('kc-error');
 }
 
-async function rebuild(job, apiKey, model) {
+async function rebuild(job, apiKey, model, effort) {
   statusEl.textContent = 'Rebuilding page, please wait';
 
   const startedAt = performance.now();
-  let firstTokenMs = null;
+  let firstReasoningMs = null;
+  let firstTokenMs = null; // first content token
   let servedModel = '';
   let text = '';
   let received = 0;
@@ -168,7 +170,10 @@ async function rebuild(job, apiKey, model) {
 
   function showModelInfo(totalMs) {
     let info = 'Model: ' + (servedModel || '(pending)');
-    if (firstTokenMs !== null) info += ' · First token ' + formatSeconds(firstTokenMs);
+    if (firstReasoningMs !== null) info += ' · First reasoning token ' + formatSeconds(firstReasoningMs);
+    if (firstTokenMs !== null) {
+      info += ' · First ' + (firstReasoningMs !== null ? 'content ' : '') + 'token ' + formatSeconds(firstTokenMs);
+    }
     if (totalMs !== null && totalMs !== undefined) info += ' · Total ' + formatSeconds(totalMs);
     modelInfoEl.textContent = info;
   }
@@ -194,7 +199,7 @@ async function rebuild(job, apiKey, model) {
       'Content-Type': 'application/json',
       'Authorization': 'Bearer ' + apiKey
     },
-    body: JSON.stringify(kcBuildRequestBody(job.capture, model))
+    body: JSON.stringify(kcBuildRequestBody(job.capture, model, effort))
   });
 
   if (response.status === 403) {
@@ -228,6 +233,12 @@ async function rebuild(job, apiKey, model) {
       if (servedModel) return;
       servedModel = m;
       showModelInfo(null);
+    },
+    onReasoning: function () {
+      if (firstReasoningMs === null) {
+        firstReasoningMs = performance.now() - startedAt;
+        showModelInfo(null);
+      }
     },
     onContent: function (chunk) {
       if (firstTokenMs === null) {
@@ -285,6 +296,7 @@ async function rebuild(job, apiKey, model) {
     const frag = kcSanitizeHtml(kcExtractHtml(text), linkMap);
     rebuiltEl.replaceChildren(frag);
   }
+  kcDedupeLinks(rebuiltEl);
 
   const report = buildLinkReports(job.capture.links || []);
   let status = 'Rebuilt page ready.';

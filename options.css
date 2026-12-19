@@ -80,3 +80,33 @@ button {
 }
 
 #status { min-height: 1.5em; font-weight: 600; margin-top: 1rem; }
+
+select {
+  width: 100%;
+  padding: 0.45rem 0.5rem;
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 2px solid var(--border);
+  border-radius: 4px;
+}
+
+.kc-debug {
+  margin-top: 2.5rem;
+  padding-top: 1.25rem;
+  border-top: 3px solid var(--border);
+}
+.kc-debug h2 { font-size: 1.3rem; margin: 0 0 0.5rem; }
+.kc-debug .help { margin-top: 0; }
+
+.run-log {
+  margin-top: 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  max-height: 22rem;
+  overflow-y: auto;
+}
+.run-log:empty { display: none; }
+.run-log p { margin: 0.25rem 0; overflow-wrap: anywhere; }
+.run-log p:first-child { margin-top: 0; }

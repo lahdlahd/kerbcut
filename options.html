@@ -22,13 +22,32 @@
         <p id="model-help" class="help">Leave blank to use the default: <code>auto</code> (Nexus Auto), which picks an available model for each request. Naming a model ID directly (for example an Ultra-fast router ID) may return HTTP 403 if your Nexus plan does not include that model.</p>
       </div>
 
+      <div class="field">
+        <label for="effort">Reasoning effort</label>
+        <select id="effort" name="effort" aria-describedby="effort-help">
+          <option value="none">none — no reasoning (fastest)</option>
+          <option value="low" selected>low — least reasoning (default)</option>
+          <option value="medium">medium</option>
+          <option value="high">high — most reasoning (slowest)</option>
+        </select>
+        <p id="effort-help" class="help">Sent as <code>reasoning_effort</code> on the chat completions request. Lower effort means less (or no) reasoning and a faster first token; Nexus Auto also uses this setting when it picks a model. Try <code>none</code> if responses are slow.</p>
+      </div>
+
       <div class="actions">
         <button type="submit">Save</button>
         <button type="button" id="clear-key">Remove saved key</button>
       </div>
       <p id="status" role="status" aria-live="polite" aria-atomic="true"></p>
     </form>
+
+    <section class="kc-debug" aria-labelledby="debug-heading">
+      <h2 id="debug-heading">Debug: how much does Nexus Auto vary?</h2>
+      <p class="help">Rebuilds the most recently captured page 3 times with the saved key, model and effort, and logs the served model, first token and total time for each run. Press Alt+Shift+K on the page you want to test (for example BBC News), then come back and click the button.</p>
+      <button type="button" id="run-three">Run 3 times</button>
+      <div id="run-log" class="run-log" role="log" aria-live="polite"></div>
+    </section>
   </main>
+  <script src="lib.js"></script>
   <script src="options.js"></script>
 </body>
 </html>

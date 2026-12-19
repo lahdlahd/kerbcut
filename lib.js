@@ -9,6 +9,12 @@
 // Nexus Auto ("auto") is the default: it picks an available model per request.
 // Pinning an Ultra-fast router ID directly may return 403 on Nexus plans.
 const KC_DEFAULT_MODEL = 'auto';
+
+// Reasoning effort sent as reasoning_effort on the chat completions request.
+// "low" is the lowest value documented to work with Nexus Auto's example
+// request; "none" turns reasoning off entirely (fastest, no reasoning tokens).
+const KC_DEFAULT_EFFORT = 'low';
+const KC_EFFORT_VALUES = ['none', 'low', 'medium', 'high'];
 const KC_API_URL = 'https://api.fireworks.ai/inference/v1/chat/completions';
 
 const KC_SYSTEM_PROMPT = [
@@ -31,7 +37,9 @@ const KC_SYSTEM_PROMPT = [
   '7. Keep every image. Use its existing alt text; if alt is empty or missing (data-kc-alt-missing="true") and the',
   '   image seems meaningful, write concise alt text yourself; if it looks decorative, use alt="".',
   '8. Use no scripts, styles, classes, ids, or inline formatting. Semantic HTML only.',
-  '9. Preserve the original meaning faithfully. Do not summarize away details, do not add new content.'
+  '9. Preserve the original meaning faithfully. Do not summarize away details, do not add new content.',
+  '10. Never turn non-link text into a link. Only the captured <a data-kc-id="..."> elements are links;',
+  '    and every other piece of text (headings, summaries, paragraphs) must stay plain text.'
 ].join('\n');
 
 function kcBuildUserPrompt(capture) {
@@ -47,8 +55,8 @@ function kcBuildUserPrompt(capture) {
   ].filter(function (s) { return s !== ''; }).join('\n');
 }
 
-function kcBuildRequestBody(capture, model) {
-  return {
+function kcBuildRequestBody(capture, model, effort) {
+  const body = {
     model: model,
     stream: true,
     temperature: 0.2,
@@ -58,6 +66,12 @@ function kcBuildRequestBody(capture, model) {
       { role: 'user', content: kcBuildUserPrompt(capture) }
     ]
   };
+  // Lower effort = less (or no) reasoning = faster first token. Nexus Auto
+  // also uses this setting when it picks a model.
+  if (effort && typeof effort === 'string' && effort !== 'model-default') {
+    body.reasoning_effort = effort;
+  }
+  return body;
 }
 
 function kcIsSafeUrl(url) {
@@ -124,6 +138,7 @@ const KC_ATTRS_ANY = new Set(['lang', 'dir', 'title']);
 function kcSanitizeHtml(rawHtml, linkMap) {
   const parsed = new DOMParser().parseFromString('<body>' + rawHtml + '</body>', 'text/html');
   const frag = document.createDocumentFragment();
+  const seenIds = new Set();
 
   function isSafeAttrValue(name, value) {
     if (name === 'href' || name === 'src') return kcIsSafeUrl(value);
@@ -146,15 +161,33 @@ function kcSanitizeHtml(rawHtml, linkMap) {
         continue;
       }
 
-      const el = document.createElement(tag);
-
-      // data-kc-id only ever on <a>, value only if it exists in the real map.
+      // Links: only original captured links stay links — a known, not yet
+      // used data-kc-id with a real http(s) href. Any other <a> the model
+      // invented is unwrapped to plain text, so non-link text (for example a
+      // story summary under a headline) can never become a link.
       if (tag === 'a') {
         const id = node.getAttribute('data-kc-id');
-        if (id && linkMap && typeof linkMap.get === 'function' && linkMap.has(id)) {
-          el.setAttribute('data-kc-id', id);
+        const known = !!(id && linkMap && typeof linkMap.has === 'function' &&
+          linkMap.has(id) && !seenIds.has(id));
+        const mappedHref = known ? linkMap.get(id) : null;
+        if (!mappedHref || !kcIsSafeUrl(mappedHref)) {
+          walk(node, destParent);
+          continue;
         }
+        seenIds.add(id);
+        const a = document.createElement('a');
+        a.setAttribute('data-kc-id', id);
+        a.setAttribute('href', mappedHref); // force the real original href
+        a.setAttribute('target', '_blank');
+        a.setAttribute('rel', 'noopener noreferrer');
+        const titleAttr = node.getAttribute('title');
+        if (titleAttr) a.setAttribute('title', titleAttr);
+        walk(node, a);
+        destParent.appendChild(a);
+        continue;
       }
+
+      const el = document.createElement(tag);
 
       for (const attr of Array.from(node.attributes)) {
         const name = attr.name.toLowerCase();
@@ -166,20 +199,6 @@ function kcSanitizeHtml(rawHtml, linkMap) {
         }
       }
 
-      if (tag === 'a') {
-        const id = el.getAttribute('data-kc-id');
-        const mappedHref = id ? linkMap.get(id) : null;
-        if (mappedHref && kcIsSafeUrl(mappedHref)) {
-          el.setAttribute('href', mappedHref); // force the real original href
-          el.setAttribute('target', '_blank');
-          el.setAttribute('rel', 'noopener noreferrer');
-        } else {
-          el.removeAttribute('href');   // unknown id or link had no real href
-          el.removeAttribute('target');
-          el.removeAttribute('rel');
-        }
-      }
-
       walk(node, el);
       destParent.appendChild(el);
     }
@@ -187,6 +206,27 @@ function kcSanitizeHtml(rawHtml, linkMap) {
 
   walk(parsed.body, frag);
   return frag;
+}
+
+/*
+ * Progressive rendering parses the stream in slices, so the same data-kc-id
+ * can slip in twice across commits. Keep only the first anchor for each id
+ * and unwrap later duplicates to plain text.
+ */
+function kcDedupeLinks(root) {
+  const seen = new Set();
+  const anchors = root.querySelectorAll('a[data-kc-id]');
+  for (let i = 0; i < anchors.length; i++) {
+    const a = anchors[i];
+    const id = a.getAttribute('data-kc-id');
+    if (!seen.has(id)) {
+      seen.add(id);
+      continue;
+    }
+    const parent = a.parentNode;
+    while (a.firstChild) parent.insertBefore(a.firstChild, a);
+    parent.removeChild(a);
+  }
 }
 
 function kcBuildLinkMap(links) {
@@ -233,9 +273,16 @@ function kcCreateSseParser(handlers) {
     if (json.model && handlers && handlers.onModel) handlers.onModel(json.model);
     const choice = json.choices && json.choices[0];
     const delta = choice && (choice.delta || choice.message);
-    if (delta && typeof delta.content === 'string' && delta.content &&
-        handlers && handlers.onContent) {
-      handlers.onContent(delta.content);
+    if (delta) {
+      // Reasoning models (DeepSeek and others) stream reasoning text before
+      // the answer: delta.reasoning_content or delta.reasoning.
+      const reasoning = typeof delta.reasoning_content === 'string' ? delta.reasoning_content
+        : (typeof delta.reasoning === 'string' ? delta.reasoning : '');
+      if (reasoning && handlers && handlers.onReasoning) handlers.onReasoning(reasoning);
+      if (typeof delta.content === 'string' && delta.content &&
+          handlers && handlers.onContent) {
+        handlers.onContent(delta.content);
+      }
     }
   }
 
@@ -264,6 +311,8 @@ function kcCreateSseParser(handlers) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     KC_DEFAULT_MODEL: KC_DEFAULT_MODEL,
+    KC_DEFAULT_EFFORT: KC_DEFAULT_EFFORT,
+    KC_EFFORT_VALUES: KC_EFFORT_VALUES,
     KC_API_URL: KC_API_URL,
     KC_SYSTEM_PROMPT: KC_SYSTEM_PROMPT,
     kcBuildUserPrompt: kcBuildUserPrompt,
@@ -271,6 +320,7 @@ if (typeof module !== 'undefined' && module.exports) {
     kcIsSafeUrl: kcIsSafeUrl,
     kcExtractHtml: kcExtractHtml,
     kcSanitizeHtml: kcSanitizeHtml,
+    kcDedupeLinks: kcDedupeLinks,
     kcBuildLinkMap: kcBuildLinkMap,
     kcCreateSseParser: kcCreateSseParser
   };
