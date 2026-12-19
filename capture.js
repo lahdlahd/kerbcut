@@ -58,7 +58,34 @@ function capturePage() {
   // dropped as menu chrome and are always kept in the rebuilt main content.
   const A11Y_LINK_RE = /(skip to|skip navigation|skip content|skip main|skip menu|skip link|accessibility|access key|screen reader|text size|high contrast|a11y)/i;
 
+  // Standalone promotional / marketing text blocks. These are dropped from
+  // the payload (recorded as promo lines instead) so the rebuilt main page
+  // leads with what the user came for.
+  const PROMO_TAGS = new Set(['P', 'LI', 'H3', 'H4', 'H5', 'H6']);
+  const PROMO_RE = new RegExp([
+    "don'?t miss",
+    "last-minute deals?",
+    "deal of the day",
+    "\\d+% off",
+    "free shipping",
+    "promo code",
+    "coupon",
+    "limited time",
+    "act now",
+    "sponsored",
+    "sign ?up",
+    "newsletter",
+    "subscrib",
+    "get the app",
+    "download the app",
+    "follow us",
+    "join (our|the|\\d)",
+    "\\b\\d+(?:[.,]\\d+)?[km]\\+?\\s+(?:original\\s+)?(?:recipes|followers|likes|members|subscribers|ratings|reviews|downloads|people)\\b"
+  ].join('|'), 'i');
+
   const links = [];
+  const promos = [];
+  const promoSeen = new Set();
   const idByElement = new Map();
   const kindById = new Map();
   const menuSeenHrefs = new Set();
@@ -189,6 +216,39 @@ function capturePage() {
     return entries;
   }
 
+  // A short, link-free-of-structure text block whose wording is promotional.
+  function isPromoBlock(el) {
+    const text = linkTextOf(el);
+    if (!text || text.length > 300) return false;
+    if (el.querySelector('p, ul, ol, table, div, section, article')) return false;
+    return PROMO_RE.test(text);
+  }
+
+  // Record a promo line: its text goes to the promo list, and any link inside
+  // behaves like a menu link (shown under the collapsed "Site menu" group).
+  function recordPromo(el) {
+    const text = linkTextOf(el);
+    if (!text || promoSeen.has(text)) return;
+    promoSeen.add(text);
+    const anchors = el.querySelectorAll('a');
+    for (let i = 0; i < anchors.length; i++) {
+      const a = anchors[i];
+      if (isHidden(a)) continue;
+      const hrefAttr = a.getAttribute('href');
+      if (!hrefAttr) continue;
+      const resolved = a.href || hrefAttr;
+      if (!/^https?:/i.test(resolved)) continue;
+      if (isA11yLink(a, resolved)) {
+        recordLink(a, resolved, 'a11y');
+        continue;
+      }
+      if (menuSeenHrefs.has(resolved)) continue;
+      menuSeenHrefs.add(resolved);
+      recordLink(a, resolved, 'menu');
+    }
+    promos.push({ text: text.slice(0, 200) });
+  }
+
   function walkChildren(el) {
     let out = '';
     for (let i = 0; i < el.childNodes.length; i++) {
@@ -221,6 +281,15 @@ function capturePage() {
       }
       out += '</ul>\n';
       return out;
+    }
+
+    // Promo / marketing lines: kept out of the payload, listed later under
+    // the collapsed "Site menu" group on the rebuilt page.
+    if (PROMO_TAGS.has(tag) && isPromoBlock(el)) {
+      if (collect) recordPromo(el);
+      if (!includeMenu) return '';
+      const text = linkTextOf(el);
+      return text ? '\n<p>' + esc(text) + '</p>\n' : '';
     }
 
     if (tag === 'IMG') {
@@ -347,6 +416,7 @@ function capturePage() {
     tokensAfter: Math.ceil(charsAfter * TOKENS_PER_CHAR),
     menuLinks: links.filter(function (l) { return l.kind === 'menu'; }).length,
     a11yLinks: links.filter(function (l) { return l.kind === 'a11y'; }).length,
+    promoLines: promos.length,
     truncated: truncated
   };
 
@@ -355,6 +425,7 @@ function capturePage() {
     url: location.href,
     html: payload,
     links: links,
+    promos: promos,
     truncated: truncated,
     stats: stats
   };

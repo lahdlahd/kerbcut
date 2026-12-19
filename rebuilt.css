@@ -151,3 +151,16 @@ body {
 }
 .kc-a11y ul { margin: 0; padding-left: 1.1rem; }
 .kc-a11y a { color: var(--link); text-decoration: underline; }
+
+.kc-jump {
+  margin: 1rem 0 1.5rem;
+  padding: 0.75rem 1rem;
+  border: 2px solid var(--border);
+  border-radius: 6px;
+  background: var(--bar-bg);
+}
+.kc-jump h2 { font-size: 1.15rem; margin: 0 0 0.4rem; }
+.kc-jump ul { margin: 0; padding-left: 1.1rem; }
+.kc-jump a { color: var(--link); }
+.kc-jump a:focus-visible,
+.kc-jump a:hover { outline: 3px solid var(--focus); outline-offset: 2px; }

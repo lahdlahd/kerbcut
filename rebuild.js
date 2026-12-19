@@ -298,7 +298,11 @@ async function rebuild(job, apiKey, model, effort) {
   }
   kcDedupeLinks(rebuiltEl);
 
-  const report = buildLinkReports(job.capture.links || []);
+  const report = buildLinkReports(
+    job.capture.links || [],
+    (job.capture && job.capture.promos) || []
+  );
+  buildJumpList();
   let status = 'Rebuilt page ready.';
   if (report.contentMissing.length) {
     status += ' ' + report.contentMissing.length +
@@ -335,7 +339,7 @@ function makeLinkList(list) {
   return ul;
 }
 
-function makeCollapsedGroup(title, note, list) {
+function makeCollapsedGroup(title, note, list, extraItems) {
   const details = document.createElement('details');
   const summary = document.createElement('summary');
   const heading = document.createElement('h2');
@@ -348,19 +352,61 @@ function makeCollapsedGroup(title, note, list) {
     details.appendChild(p);
   }
   details.appendChild(makeLinkList(list));
+  (extraItems || []).forEach(function (text) {
+    const li = document.createElement('li');
+    li.textContent = text;
+    details.querySelector('ul').appendChild(li);
+  });
   return details;
+}
+
+/*
+ * "Jump to" list: after the main heading, a nav of links to each section
+ * (h2) of the rebuilt page, so the user can skip straight to ingredients,
+ * steps, or the story.
+ */
+function buildJumpList() {
+  const headings = Array.prototype.slice.call(rebuiltEl.querySelectorAll('h2'));
+  if (headings.length < 2) return;
+
+  const list = document.createElement('ul');
+  headings.forEach(function (h, i) {
+    if (!h.id) h.id = 'kc-section-' + (i + 1);
+    h.setAttribute('tabindex', '-1');
+    const li = document.createElement('li');
+    const a = document.createElement('a');
+    a.setAttribute('href', '#' + h.id);
+    a.textContent = (h.textContent || '').replace(/\s+/g, ' ').trim();
+    li.appendChild(a);
+    list.appendChild(li);
+  });
+
+  const nav = document.createElement('nav');
+  nav.className = 'kc-jump';
+  nav.setAttribute('aria-label', 'Jump to sections');
+  const heading = document.createElement('h2');
+  heading.textContent = 'Jump to';
+  nav.appendChild(heading);
+  nav.appendChild(list);
+
+  const h1 = rebuiltEl.querySelector('h1');
+  if (h1 && h1.parentNode === rebuiltEl) {
+    rebuiltEl.insertBefore(nav, h1.nextSibling);
+  } else {
+    rebuiltEl.insertBefore(nav, rebuiltEl.firstChild);
+  }
 }
 
 /*
  * Compare the links captured from the original page with the rebuilt page.
  *  - Accessibility links that the model dropped are added back to the top of
  *    the rebuilt main content (they must always stay in the main page).
- *  - Menu/footer links (dropped from the payload) are grouped under one
- *    collapsed "Site menu" heading.
+ *  - Menu/footer links and promo/marketing lines (dropped from the payload)
+ *    are grouped under one collapsed "Site menu" heading.
  *  - Main-content links that did not survive are listed under one collapsed
  *    "Links missing from the rebuilt page" heading.
  */
-function buildLinkReports(captureLinks) {
+function buildLinkReports(captureLinks, promos) {
   missingEl.replaceChildren();
 
   const present = new Set();
@@ -382,6 +428,7 @@ function buildLinkReports(captureLinks) {
     if (kind === 'a11y') a11yMissing.push(l);
     else contentMissing.push(l);
   });
+  const promoTexts = (promos || []).map(function (p) { return (p && p.text) || ''; }).filter(Boolean);
 
   if (a11yMissing.length) {
     const nav = document.createElement('nav');
@@ -391,11 +438,12 @@ function buildLinkReports(captureLinks) {
     rebuiltEl.insertBefore(nav, rebuiltEl.firstChild);
   }
 
-  if (menuLinks.length) {
+  if (menuLinks.length || promoTexts.length) {
     missingEl.appendChild(makeCollapsedGroup(
-      'Site menu (' + menuLinks.length + ')',
-      'Links from the original page\'s menus and footer, removed from the main rebuilt page.',
-      menuLinks
+      'Site menu (' + (menuLinks.length + promoTexts.length) + ')',
+      'Links and promotional lines from the original page\'s menus, footer and marketing blocks, removed from the main rebuilt page.',
+      menuLinks,
+      promoTexts
     ));
   }
   if (contentMissing.length) {
@@ -406,7 +454,7 @@ function buildLinkReports(captureLinks) {
     ));
   }
 
-  missingEl.hidden = menuLinks.length === 0 && contentMissing.length === 0;
+  missingEl.hidden = !menuLinks.length && !promoTexts.length && !contentMissing.length;
   return { menuLinks: menuLinks, contentMissing: contentMissing, a11yRestored: a11yMissing.length };
 }
 
@@ -417,6 +465,19 @@ function handleRebuiltClick(event) {
   const anchor = target.closest ? target.closest('a') : null;
   if (!anchor) return;
   if (!rebuiltEl.contains(anchor) && !missingEl.contains(anchor)) return;
+
+  // In-page "Jump to" links: move focus (and scroll) to the target section.
+  const rawHref = anchor.getAttribute('href') || '';
+  if (rawHref.charAt(0) === '#') {
+    event.preventDefault();
+    const jumpTarget = rawHref.length > 1 ? document.getElementById(rawHref.slice(1)) : null;
+    if (jumpTarget) {
+      jumpTarget.setAttribute('tabindex', '-1');
+      try { jumpTarget.scrollIntoView({ block: 'start' }); } catch (e) { /* not all engines */ }
+      jumpTarget.focus({ preventScroll: true });
+    }
+    return;
+  }
 
   event.preventDefault();
   const id = anchor.getAttribute('data-kc-id');
