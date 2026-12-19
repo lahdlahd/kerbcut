@@ -17,6 +17,11 @@ const KC_DEFAULT_EFFORT = 'low';
 const KC_EFFORT_VALUES = ['none', 'low', 'medium', 'high'];
 const KC_API_URL = 'https://api.fireworks.ai/inference/v1/chat/completions';
 
+// Hedged requests: if no content token has arrived this many milliseconds
+// after the first request starts, a second identical request is fired and
+// whichever stream delivers content first wins. 0 turns hedging off.
+const KC_DEFAULT_HEDGE_MS = 3000;
+
 const KC_SYSTEM_PROMPT = [
   'You are Kerbcut, an accessibility engine that rebuilds web pages for screen reader users.',
   'You receive a captured HTML representation of a web page (visible text, headings, links, images)',
@@ -311,12 +316,262 @@ function kcCreateSseParser(handlers) {
   };
 }
 
+/*
+ * Turn a failed HTTP response from the Fireworks API into a plain Error with
+ * a message a screen reader user can act on.
+ */
+async function kcDescribeApiError(response) {
+  if (response.status === 403) {
+    let reason = '';
+    try {
+      const raw = await response.text();
+      try {
+        const parsed = JSON.parse(raw);
+        const msg = (parsed && parsed.error && (parsed.error.message || parsed.error)) || (parsed && parsed.message) || '';
+        if (typeof msg === 'string') reason = msg.slice(0, 120);
+      } catch (e) {
+        reason = raw.replace(/\s+/g, ' ').trim().slice(0, 120);
+      }
+    } catch (e) { /* ignore */ }
+    const suffix = reason && !/^forbidden$/i.test(reason.trim()) ? ' (' + reason + ')' : '';
+    return new Error('Fireworks refused this model (HTTP 403 FORBIDDEN)' + suffix +
+      '. Your Kerbcut options may name a model your Nexus plan does not allow. ' +
+      'Open the Kerbcut options page and set the Model ID to "auto" (or clear it to use the default), then try again.');
+  }
+  let detail = '';
+  try {
+    detail = (await response.text()).slice(0, 400);
+  } catch (e) { /* ignore */ }
+  return new Error('The Fireworks API returned HTTP ' + response.status +
+    (detail ? ': ' + detail : '') + '. Check your API key in the Kerbcut options page.');
+}
+
+function kcIsAbortError(err) {
+  return !!(err && (err.name === 'AbortError' || /abort/i.test(err.message || '')));
+}
+
+/*
+ * Streaming chat completion with an optional hedged second request.
+ *
+ * settings = {
+ *   apiKey: string,
+ *   body: request JSON object (from kcBuildRequestBody),
+ *   hedgeMs: number (0 turns hedging off),
+ *   onModel(model), onReasoning(), onContent(chunk), onHedge(note)  // all optional
+ * }
+ *
+ * Request 1 starts immediately. If hedgeMs > 0 and no content token has
+ * arrived hedgeMs after request 1 started, an identical request 2 is fired.
+ * Whichever stream delivers content first wins: the other is aborted, and
+ * only the winner's content reaches onContent. A request that fails before
+ * any content arrives from it is ignored while another request is still
+ * pending. Resolves with
+ *   { model, firstReasoningMs, firstContentMs, totalMs, content,
+ *     contentLength, hedgeNote, requests }
+ * and rejects with an Error on API failure. Timings are measured from the
+ * start of request 1; firstReasoningMs / firstContentMs / model come from the
+ * winning request. hedgeNote is '' unless two requests were made, in which
+ * case it is "hedged: 2nd request won" or "1st request won".
+ */
+function kcRunHedged(settings) {
+  const apiKey = settings.apiKey;
+  const bodyJson = JSON.stringify(settings.body);
+  const hedgeMs = Number(settings.hedgeMs) > 0 ? Number(settings.hedgeMs) : 0;
+  const now = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+    ? function () { return performance.now(); }
+    : function () { return Date.now(); };
+
+  return new Promise(function (resolve, reject) {
+    const startedAt = now();
+    const attempts = [null]; // 1-based: attempts[1], attempts[2]
+    let winner = null;
+    let hedgeNote = '';
+    let hedgeTimer = null;
+    let hedgeFired = false;
+    let settled = false;
+
+    function eligible(n) {
+      return winner === null || winner === n;
+    }
+
+    function settle(err, value) {
+      if (settled) return;
+      settled = true;
+      if (hedgeTimer) { clearTimeout(hedgeTimer); hedgeTimer = null; }
+      if (err) reject(err); else resolve(value);
+    }
+
+    function buildResult() {
+      const w = winner !== null ? attempts[winner] : null;
+      const any = w || attempts[1] || {};
+      return {
+        model: any.model || '',
+        firstReasoningMs: w ? w.firstReasoningMs : null,
+        firstContentMs: w ? w.firstContentMs : null,
+        totalMs: now() - startedAt,
+        content: w ? w.content : '',
+        contentLength: w ? w.contentLength : 0,
+        hedgeNote: hedgeNote,
+        requests: attempts.length - 1
+      };
+    }
+
+    function handleContent(a, chunk) {
+      if (!chunk) return;
+      if (winner !== null && winner !== a.n) return; // losing request's late data
+      if (winner === null) {
+        winner = a.n;
+        if (hedgeTimer) { clearTimeout(hedgeTimer); hedgeTimer = null; }
+        if (attempts.length === 3) { // two requests were made
+          hedgeNote = a.n === 2 ? 'hedged: 2nd request won' : '1st request won';
+          attempts.forEach(function (other) {
+            if (other && other !== a) {
+              try { other.controller.abort(); } catch (e) { /* ignore */ }
+            }
+          });
+          if (settings.onHedge) {
+            try { settings.onHedge(hedgeNote); } catch (e) { /* ignore */ }
+          }
+        }
+      }
+      if (a.firstContentMs === null) a.firstContentMs = now() - startedAt;
+      a.content += chunk;
+      a.contentLength += chunk.length;
+      if (settings.onContent) settings.onContent(chunk);
+    }
+
+    async function runAttempt(a) {
+      try {
+        const response = await fetch(KC_API_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ' + apiKey
+          },
+          body: bodyJson,
+          signal: a.controller.signal
+        });
+        if (!response.ok) throw await kcDescribeApiError(response);
+
+        const parser = kcCreateSseParser({
+          onModel: function (m) {
+            if (!a.model) {
+              a.model = m;
+              if (eligible(a.n) && settings.onModel) settings.onModel(m);
+            }
+          },
+          onReasoning: function () {
+            if (a.firstReasoningMs === null) a.firstReasoningMs = now() - startedAt;
+            if (eligible(a.n) && settings.onReasoning) settings.onReasoning();
+          },
+          onContent: function (chunk) { handleContent(a, chunk); },
+          onError: function (err) { a.streamError = err; }
+        });
+
+        function stopped() {
+          return settled || a.controller.signal.aborted || (winner !== null && winner !== a.n);
+        }
+
+        if (response.body && typeof response.body.getReader === 'function') {
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          for (;;) {
+            if (stopped()) break;
+            const chunk = await reader.read();
+            if (stopped()) break;
+            if (chunk.value) parser.feed(decoder.decode(chunk.value, { stream: true }));
+            if (chunk.done) break;
+          }
+          if (!stopped()) {
+            parser.feed(decoder.decode());
+            parser.end();
+          }
+        } else {
+          // Fallback for environments without a streaming body.
+          const json = await response.json();
+          if (json.model) {
+            a.model = json.model;
+            if (eligible(a.n) && settings.onModel) settings.onModel(json.model);
+          }
+          const choice = json.choices && json.choices[0];
+          const content = (choice && choice.message && choice.message.content) || '';
+          handleContent(a, content);
+        }
+        if (a.streamError) throw a.streamError;
+      } catch (err) {
+        a.error = err;
+      } finally {
+        a.finished = true;
+        if (!settled) onAttemptFinished(a);
+      }
+    }
+
+    function onAttemptFinished(a) {
+      if (settled) return;
+      if (winner === a.n) {
+        // The winning stream is complete: this rebuild is done.
+        settle(null, buildResult());
+        return;
+      }
+      if (winner !== null) return; // a losing request finished; ignore it
+      // No content has arrived from any request yet.
+      if (!hedgeFired) {
+        // Request 1 finished before the hedge timer fired, so no second
+        // request will be made. Settle with its error, or an empty result
+        // (the caller reports an empty response).
+        if (a.error) settle(a.error);
+        else settle(null, buildResult());
+        return;
+      }
+      // The hedge fired and there is still no winner: wait for the other one.
+      const allDone = attempts.slice(1).every(function (x) { return x && x.finished; });
+      if (!allDone) return;
+      const errors = attempts.slice(1).map(function (x) { return x && x.error; }).filter(Boolean);
+      const realError = errors.filter(function (e) { return !kcIsAbortError(e); })[0];
+      if (realError) settle(realError);
+      else if (errors.length) settle(errors[0]);
+      else settle(null, buildResult());
+    }
+
+    function startAttempt(n) {
+      const a = {
+        n: n,
+        controller: new AbortController(),
+        model: '',
+        firstReasoningMs: null,
+        firstContentMs: null,
+        content: '',
+        contentLength: 0,
+        finished: false,
+        error: null,
+        streamError: null
+      };
+      attempts[n] = a;
+      runAttempt(a);
+    }
+
+    startAttempt(1);
+    if (hedgeMs > 0) {
+      hedgeTimer = setTimeout(function () {
+        hedgeTimer = null;
+        if (settled || winner !== null) return;
+        if (attempts[1] && attempts[1].finished) return;
+        hedgeFired = true;
+        startAttempt(2);
+      }, hedgeMs);
+    }
+  });
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     KC_DEFAULT_MODEL: KC_DEFAULT_MODEL,
     KC_DEFAULT_EFFORT: KC_DEFAULT_EFFORT,
     KC_EFFORT_VALUES: KC_EFFORT_VALUES,
+    KC_DEFAULT_HEDGE_MS: KC_DEFAULT_HEDGE_MS,
     KC_API_URL: KC_API_URL,
+    kcDescribeApiError: kcDescribeApiError,
+    kcRunHedged: kcRunHedged,
     KC_SYSTEM_PROMPT: KC_SYSTEM_PROMPT,
     kcBuildUserPrompt: kcBuildUserPrompt,
     kcBuildRequestBody: kcBuildRequestBody,

@@ -40,15 +40,23 @@ h1 { font-size: 1.75rem; margin-top: 0; }
 
 .field { margin-bottom: 1.5rem; }
 
-label {
+label,
+.label-text {
   display: block;
   font-weight: 600;
   margin-bottom: 0.3rem;
 }
 .optional { font-weight: 400; color: var(--muted); }
 
+input[type="checkbox"] {
+  width: 1.3rem;
+  height: 1.3rem;
+  accent-color: var(--focus);
+}
+
 input[type="password"],
-input[type="text"] {
+input[type="text"],
+input[type="number"] {
   width: 100%;
   padding: 0.5rem 0.6rem;
   font: inherit;
@@ -78,6 +86,7 @@ button {
   color: var(--fg);
   cursor: pointer;
 }
+button:disabled { opacity: 0.5; cursor: default; }
 
 #status { min-height: 1.5em; font-weight: 600; margin-top: 1rem; }
 

@@ -8,11 +8,29 @@
  * progressively as they arrive, shows the model and timings, maps clicks on
  * rebuilt links back to the original hrefs via data-kc-id, and reports
  * accessibility links kept, dropped menu links, and any missing content links.
+ *
+ * Slice 6 additions:
+ *  - Hedged requests: kcRunHedged fires a second identical request when no
+ *    content token has arrived after the configured delay; whichever answers
+ *    first wins and the other is aborted. The header says which one won.
+ *  - Cache: the last 10 rebuilds (by URL) are kept in chrome.storage.session;
+ *    repeating a rebuild of the same URL within 10 minutes renders instantly
+ *    from cache.
+ *  - Follow links: when "Open links already rebuilt" is on and the optional
+ *    all-URLs permission is granted, activating a link asks the background
+ *    worker to open the original in a background tab, capture it, close it,
+ *    and open a rebuilt Kerbcut tab for it.
  */
 'use strict';
 
+const KC_CACHE_PREFIX = 'kc-cache:';
+const KC_CACHE_TTL_MS = 10 * 60 * 1000;
+const KC_CACHE_MAX = 10;
+
 let statusEl, progressEl, rebuiltEl, modelInfoEl, sourceInfoEl, setupEl, missingEl, captureInfoEl;
 let linkMap = new Map();
+let committedBlocks = 0;
+let followLinksEnabled = true;
 
 document.addEventListener('DOMContentLoaded', function () {
   statusEl = document.getElementById('status');
@@ -124,10 +142,25 @@ async function startJob(job) {
   }
   if (job.error) return fail(job.error);
 
-  const settings = await chrome.storage.local.get(['apiKey', 'model', 'effort']);
+  const settings = await chrome.storage.local.get(['apiKey', 'model', 'effort', 'hedgeMs', 'followLinks']);
   const apiKey = (settings.apiKey || '').trim();
   const model = (settings.model || '').trim() || KC_DEFAULT_MODEL;
   const effort = (settings.effort || '').trim() || KC_DEFAULT_EFFORT;
+  const hedgeMs = (typeof settings.hedgeMs === 'number' && isFinite(settings.hedgeMs))
+    ? settings.hedgeMs : KC_DEFAULT_HEDGE_MS;
+  followLinksEnabled = settings.followLinks !== false;
+
+  // A repeat rebuild of the same URL within 10 minutes renders from cache
+  // without calling the API (and without needing an API key).
+  const cacheUrl = (job.capture && job.capture.url) || job.sourceUrl || '';
+  if (cacheUrl) {
+    const cached = await cacheGet(cacheUrl);
+    if (cached) {
+      renderFromCache(job, cached);
+      return;
+    }
+  }
+
   if (!apiKey) {
     statusEl.textContent = 'Kerbcut needs a Fireworks API key before it can rebuild pages.';
     setupEl.hidden = false;
@@ -135,7 +168,7 @@ async function startJob(job) {
   }
 
   try {
-    await rebuild(job, apiKey, model, effort);
+    await rebuild(job, apiKey, model, effort, hedgeMs);
   } catch (err) {
     fail('Could not rebuild the page. ' + (err && err.message ? err.message : String(err)));
   }
@@ -155,18 +188,76 @@ function fail(message) {
   statusEl.classList.add('kc-error');
 }
 
-async function rebuild(job, apiKey, model, effort) {
+// ---------------------------------------------------------------------------
+// Cache: last KC_CACHE_MAX rebuilds by URL, kept in chrome.storage.session.
+
+function cacheKey(url) {
+  return KC_CACHE_PREFIX + url;
+}
+
+async function cacheGet(url) {
+  const key = cacheKey(url);
+  try {
+    const stored = await chrome.storage.session.get(key);
+    const entry = stored && stored[key];
+    if (!entry || typeof entry.html !== 'string') return null;
+    if (!entry.at || Date.now() - entry.at > KC_CACHE_TTL_MS) {
+      try { chrome.storage.session.remove(key); } catch (e) { /* ignore */ }
+      return null;
+    }
+    return entry;
+  } catch (e) {
+    return null; // cache is best-effort
+  }
+}
+
+async function cachePut(url, entry) {
+  if (!url) return;
+  try {
+    await chrome.storage.session.set({ [cacheKey(url)]: entry });
+    const all = await chrome.storage.session.get(null);
+    const entries = Object.keys(all || {})
+      .filter(function (k) { return k.indexOf(KC_CACHE_PREFIX) === 0; })
+      .map(function (k) { return { key: k, at: (all[k] && all[k].at) || 0 }; })
+      .sort(function (a, b) { return a.at - b.at; });
+    const toRemove = entries.slice(0, Math.max(0, entries.length - KC_CACHE_MAX)).map(function (e) { return e.key; });
+    if (toRemove.length) await chrome.storage.session.remove(toRemove);
+  } catch (e) {
+    console.warn('[Kerbcut] could not cache this rebuild:', e);
+  }
+}
+
+function renderFromCache(job, entry) {
+  progressEl.textContent = '';
+  const hadReasoning = entry.firstReasoningMs !== null && entry.firstReasoningMs !== undefined;
+  let info = 'Model: ' + (entry.model || '(model not reported by the API)') + ' · from cache';
+  if (hadReasoning) info += ' · First reasoning token ' + formatSeconds(entry.firstReasoningMs);
+  if (entry.firstContentMs !== null && entry.firstContentMs !== undefined) {
+    info += ' · First ' + (hadReasoning ? 'content ' : '') + 'token ' + formatSeconds(entry.firstContentMs);
+  }
+  if (entry.totalMs !== null && entry.totalMs !== undefined) info += ' · Total ' + formatSeconds(entry.totalMs);
+  if (entry.hedgeNote) info += ' · ' + entry.hedgeNote;
+  modelInfoEl.textContent = info;
+  console.log('[Kerbcut] rendered from cache (' + Math.round((Date.now() - entry.at) / 1000) + ' s old)');
+  finishRebuild(job, entry.html, ' (from cache)');
+}
+
+// ---------------------------------------------------------------------------
+// Live rebuild.
+
+async function rebuild(job, apiKey, model, effort, hedgeMs) {
   statusEl.textContent = 'Rebuilding page, please wait';
 
   const startedAt = performance.now();
   let firstReasoningMs = null;
   let firstTokenMs = null; // first content token
   let servedModel = '';
+  let hedgeNote = '';
   let text = '';
   let received = 0;
   let lastProgressUpdate = 0;
   let lastRenderAt = 0;
-  let committedBlocks = 0;
+  committedBlocks = 0;
 
   function showModelInfo(totalMs) {
     let info = 'Model: ' + (servedModel || '(pending)');
@@ -175,60 +266,14 @@ async function rebuild(job, apiKey, model, effort) {
       info += ' · First ' + (firstReasoningMs !== null ? 'content ' : '') + 'token ' + formatSeconds(firstTokenMs);
     }
     if (totalMs !== null && totalMs !== undefined) info += ' · Total ' + formatSeconds(totalMs);
+    if (hedgeNote) info += ' · ' + hedgeNote;
     modelInfoEl.textContent = info;
   }
 
-  // Render the completed top-level blocks of whatever HTML has streamed so
-  // far. The last top-level block may still be growing, so it is held back
-  // until the stream finishes.
-  function renderProgressively(finished) {
-    const html = kcExtractHtml(text);
-    if (!html) return;
-    const frag = kcSanitizeHtml(html, linkMap);
-    const blocks = Array.prototype.slice.call(frag.childNodes);
-    const readyCount = finished ? blocks.length : Math.max(0, blocks.length - 1);
-    for (let i = committedBlocks; i < readyCount; i++) {
-      rebuiltEl.appendChild(blocks[i]);
-      committedBlocks++;
-    }
-  }
-
-  const response = await fetch(KC_API_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': 'Bearer ' + apiKey
-    },
-    body: JSON.stringify(kcBuildRequestBody(job.capture, model, effort))
-  });
-
-  if (response.status === 403) {
-    let reason = '';
-    try {
-      const raw = await response.text();
-      try {
-        const parsed = JSON.parse(raw);
-        const msg = (parsed && parsed.error && (parsed.error.message || parsed.error)) || (parsed && parsed.message) || '';
-        if (typeof msg === 'string') reason = msg.slice(0, 120);
-      } catch (e) {
-        reason = raw.replace(/\s+/g, ' ').trim().slice(0, 120);
-      }
-    } catch (e) { /* ignore */ }
-    const suffix = reason && !/^forbidden$/i.test(reason.trim()) ? ' (' + reason + ')' : '';
-    throw new Error('Fireworks refused this model (HTTP 403 FORBIDDEN)' + suffix +
-      '. Your Kerbcut options may name a model your Nexus plan does not allow. ' +
-      'Open the Kerbcut options page and set the Model ID to "auto" (or clear it to use the default), then try again.');
-  }
-  if (!response.ok) {
-    let detail = '';
-    try {
-      detail = (await response.text()).slice(0, 400);
-    } catch (e) { /* ignore */ }
-    throw new Error('The Fireworks API returned HTTP ' + response.status +
-      (detail ? ': ' + detail : '') + '. Check your API key in the Kerbcut options page.');
-  }
-
-  const parser = kcCreateSseParser({
+  const result = await kcRunHedged({
+    apiKey: apiKey,
+    body: kcBuildRequestBody(job.capture, model, effort),
+    hedgeMs: hedgeMs,
     onModel: function (m) {
       if (servedModel) return;
       servedModel = m;
@@ -239,6 +284,10 @@ async function rebuild(job, apiKey, model, effort) {
         firstReasoningMs = performance.now() - startedAt;
         showModelInfo(null);
       }
+    },
+    onHedge: function (note) {
+      hedgeNote = note;
+      showModelInfo(null);
     },
     onContent: function (chunk) {
       if (firstTokenMs === null) {
@@ -255,42 +304,56 @@ async function rebuild(job, apiKey, model, effort) {
       if (now - lastRenderAt > 120) {
         lastRenderAt = now;
         try {
-          renderProgressively(false);
+          renderProgressively(text, false);
         } catch (e) { /* ignore a bad partial parse; the final render will handle it */ }
       }
-    },
-    onError: function (err) { throw err; }
+    }
   });
 
-  if (response.body && typeof response.body.getReader === 'function') {
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.value) parser.feed(decoder.decode(chunk.value, { stream: true }));
-      if (chunk.done) break;
-    }
-    parser.feed(decoder.decode());
-    parser.end();
-  } else {
-    // Fallback for environments without a streaming body.
-    const json = await response.json();
-    if (json.model) servedModel = json.model;
-    const choice = json.choices && json.choices[0];
-    text = (choice && choice.message && choice.message.content) || '';
-    if (text) firstTokenMs = performance.now() - startedAt;
-  }
-
-  const totalMs = performance.now() - startedAt;
   progressEl.textContent = '';
+  // Final timings come from the winning request inside kcRunHedged.
+  servedModel = result.model || '';
+  firstReasoningMs = result.firstReasoningMs;
+  firstTokenMs = result.firstContentMs;
+  hedgeNote = result.hedgeNote || '';
   if (!servedModel) servedModel = '(model not reported by the API)';
-  showModelInfo(totalMs);
+  showModelInfo(result.totalMs);
   if (!text.trim()) {
     throw new Error('The model returned an empty response. Try again.');
   }
 
+  finishRebuild(job, text, '');
+  cachePut((job.capture && job.capture.url) || job.sourceUrl || '', {
+    at: Date.now(),
+    model: result.model || '',
+    firstReasoningMs: result.firstReasoningMs,
+    firstContentMs: result.firstContentMs,
+    totalMs: result.totalMs,
+    hedgeNote: result.hedgeNote || '',
+    html: text
+  });
+}
+
+// Render the completed top-level blocks of whatever HTML has streamed so far.
+// The last top-level block may still be growing, so it is held back until the
+// stream finishes.
+function renderProgressively(text, finished) {
+  const html = kcExtractHtml(text);
+  if (!html) return;
+  const frag = kcSanitizeHtml(html, linkMap);
+  const blocks = Array.prototype.slice.call(frag.childNodes);
+  const readyCount = finished ? blocks.length : Math.max(0, blocks.length - 1);
+  for (let i = committedBlocks; i < readyCount; i++) {
+    rebuiltEl.appendChild(blocks[i]);
+    committedBlocks++;
+  }
+}
+
+// Final render + link reports + Jump-to list + status + focus. Shared by the
+// live and cached paths.
+function finishRebuild(job, text, readySuffix) {
   try {
-    renderProgressively(true);
+    renderProgressively(text, true);
   } catch (e) { /* fall through to the full render below */ }
   if (!rebuiltEl.hasChildNodes()) {
     const frag = kcSanitizeHtml(kcExtractHtml(text), linkMap);
@@ -303,7 +366,7 @@ async function rebuild(job, apiKey, model, effort) {
     (job.capture && job.capture.promos) || []
   );
   buildJumpList();
-  let status = 'Rebuilt page ready.';
+  let status = 'Rebuilt page ready' + (readySuffix || '') + '.';
   if (report.contentMissing.length) {
     status += ' ' + report.contentMissing.length +
       (report.contentMissing.length === 1 ? ' link from' : ' links from') + ' the original page ' +
@@ -458,7 +521,20 @@ function buildLinkReports(captureLinks, promos) {
   return { menuLinks: menuLinks, contentMissing: contentMissing, a11yRestored: a11yMissing.length };
 }
 
-function handleRebuiltClick(event) {
+function permissionsAvailable() {
+  return !!(typeof chrome !== 'undefined' && chrome.permissions &&
+    typeof chrome.permissions.contains === 'function');
+}
+
+async function hasAllUrlsPermission() {
+  try {
+    return !!(await chrome.permissions.contains({ origins: ['<all_urls>'] }));
+  } catch (e) {
+    return false;
+  }
+}
+
+async function handleRebuiltClick(event) {
   let target = event.target;
   while (target && target.nodeType !== 1) target = target.parentNode;
   if (!target) return;
@@ -484,5 +560,28 @@ function handleRebuiltClick(event) {
   const mappedHref = id ? linkMap.get(id) : null;
   const href = (kcIsSafeUrl(mappedHref) ? mappedHref : null) ||
     (kcIsSafeUrl(anchor.getAttribute('href')) ? anchor.getAttribute('href') : null);
-  if (href) chrome.tabs.create({ url: href });
+  if (!href) return;
+
+  // Follow links rebuilt: only when the option is on and the optional
+  // all-URLs permission has been granted. Otherwise links open as before.
+  // The permissions check is short-circuited when the API is unavailable so
+  // the plain open path stays synchronous.
+  if (followLinksEnabled && permissionsAvailable() && await hasAllUrlsPermission()) {
+    const linkText = (anchor.textContent || '').replace(/\s+/g, ' ').trim() || href;
+    statusEl.classList.remove('kc-error');
+    statusEl.textContent = 'Opening and rebuilding ' + linkText + ', please wait';
+    try {
+      chrome.runtime.sendMessage({ type: 'follow-link', url: href, linkText: linkText }, function (response) {
+        const lastErr = (chrome.runtime.lastError && chrome.runtime.lastError.message) || (response && response.error);
+        if (lastErr) {
+          fail('Could not open and rebuild ' + linkText + '. ' + lastErr);
+        }
+      });
+    } catch (err) {
+      fail('Could not open and rebuild ' + linkText + '. ' + (err && err.message ? err.message : String(err)));
+    }
+    return;
+  }
+
+  chrome.tabs.create({ url: href });
 }

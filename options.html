@@ -33,6 +33,28 @@
         <p id="effort-help" class="help">Sent as <code>reasoning_effort</code> on the chat completions request. Lower effort means less (or no) reasoning and a faster first token; Nexus Auto also uses this setting when it picks a model. Try <code>none</code> if responses are slow.</p>
       </div>
 
+      <div class="field">
+        <label for="hedge">Hedged request delay (ms)</label>
+        <input id="hedge" name="hedgeMs" type="number" min="0" max="60000" step="100" inputmode="numeric" aria-describedby="hedge-help">
+        <p id="hedge-help" class="help">If no content has arrived this many milliseconds after a rebuild request starts, Kerbcut fires an identical second request and keeps whichever stream delivers content first (the other is aborted). Default 3000; set 0 to turn hedging off. When a second request was made, the rebuilt page header says which one won and the debug log counts both requests.</p>
+      </div>
+
+      <div class="field">
+        <label for="follow-links">Open links already rebuilt</label>
+        <input id="follow-links" name="followLinks" type="checkbox" checked aria-describedby="follow-links-help">
+        <p id="follow-links-help" class="help">When on — and the page permission below is granted — activating a link in a rebuilt page opens the original page in a background tab, captures it, closes it, and shows a rebuilt version in a new Kerbcut tab. Without the permission, links simply open in a new tab as before.</p>
+      </div>
+
+      <div class="field">
+        <span class="label-text" id="perm-label">Permission to read pages opened from rebuilt links</span>
+        <p id="perm-status" class="help" role="status" aria-live="polite">Checking…</p>
+        <div class="actions">
+          <button type="button" id="grant-perms" aria-describedby="perm-help">Allow reading pages opened from rebuilt links</button>
+          <button type="button" id="revoke-perms" aria-describedby="perm-help">Remove that permission</button>
+        </div>
+        <p id="perm-help" class="help">The shortcut only lets Kerbcut capture the page you pressed it on. To rebuild a followed link it also needs permission to read the page that link opens, which is why this permission is optional and requested only when you choose Allow. You can remove it at any time with Remove; without it, rebuilt links open normally.</p>
+      </div>
+
       <div class="actions">
         <button type="submit">Save</button>
         <button type="button" id="clear-key">Remove saved key</button>
@@ -42,7 +64,7 @@
 
     <section class="kc-debug" aria-labelledby="debug-heading">
       <h2 id="debug-heading">Debug: how much does Nexus Auto vary?</h2>
-      <p class="help">Rebuilds the most recently captured page 3 times with the saved key, model and effort, and logs the served model, first token and total time for each run. Press Alt+Shift+K on the page you want to test (for example BBC News), then come back and click the button.</p>
+      <p class="help">Rebuilds the most recently captured page 3 times with the saved key, model, effort and hedge setting, and logs the served model, first token, total time and number of requests for each run. Press Alt+Shift+K on the page you want to test (for example BBC News), then come back and click the button.</p>
       <button type="button" id="run-three">Run 3 times</button>
       <div id="run-log" class="run-log" role="log" aria-live="polite"></div>
     </section>
